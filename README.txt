@@ -3,7 +3,7 @@ Contributors: winrid
 Tags: comments, comment form, commenting system, live comments, disqus
 Requires at least: 4.6
 Tested up to: 7.1.4
-Stable tag: 3.19.11
+Stable tag: 3.20.0
 Requires PHP: 5.2.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -118,9 +118,17 @@ Yes. The widget is fully customizable via the plugin's Custom CSS and Custom Jav
 
 FastComments supports Single Sign-On (SSO), so your existing logged-in users do not need to register a second time. Roles like Admin and Moderator are preserved on their comments.
 
+= Does FastComments work with WordPress Multisite? =
+
+Yes. Each site of a network is connected separately by its own administrator and needs its own FastComments account, because comment threads are tied to a site's posts.
+
 = Can I cancel at any time? =
 
 Yes. You can cancel without any intervention from customer support. Your comments stay synced in your WordPress database, so nothing is lost on cancellation.
+
+= What happens on a staging copy of my site? =
+
+A copy of your database carries your FastComments connection with it. The plugin notices that the copy runs at a different address, stops syncing comments and users from it, and shows a notice asking what the site is. Choose "This is a copy" to keep sync off and make comments read-only there, "The site moved" if this address replaces the old one, or "This is a new site" to disconnect it and set it up separately. Hosts and developers can also set `define('FASTCOMMENTS_SAFE_MODE', true);` in wp-config.php to keep a site paused, or `false` to turn the check off.
 
 == Screenshots ==
 
@@ -132,6 +140,13 @@ Yes. You can cancel without any intervention from customer support. Your comment
 6. Simple WordPress admin panel
 
 == Changelog ==
+
+= 3.20.0 =
+* Staging and development copies: a copy of your site no longer syncs comments or users with your FastComments account. When the plugin finds itself at a different address than the one it was connected at, it pauses sync and asks an administrator whether the site is a copy, has moved, or is a new site.
+* Moving your site to a new address is now confirmed with "The site moved" on the FastComments page, instead of being picked up automatically. Comments keep working in the meantime.
+* Multisite: site administrators can now complete setup on their own site, sites nobody has set up no longer contact FastComments, and network deactivation, uninstall and site deletion clean up every site.
+* Uninstalling now removes the plugin's own tables. Your comments stay in WordPress.
+* Setup, sync and SSO settings now require the manage_options capability. Moderators keep access to the FastComments dashboard links.
 
 = 3.19.11 =
 * FastComments support can now move a site to its own account without reinstalling the plugin: the plugin picks up the new account on its next sync and sends its comments there.

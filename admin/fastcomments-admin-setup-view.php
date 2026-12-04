@@ -1,4 +1,5 @@
 <div id="fastcomments-admin">
+    <?php fc_render_site_status_panel(); ?>
     <div class="fc-setup">
         <h1>Welcome to FastComments</h1>
         <h3>Let's get you set up.</h3>
@@ -10,14 +11,14 @@
                 <p>Your data will be stored in the EU.</p>
                 <div class="fc-actions">
                     <a class="button-primary fc-btn-secondary button-not-in-eu"
-                       href="?page=fastcomments&isEU=false">I'm not in the EU</a>
+                       href="<?php echo esc_url(wp_nonce_url(admin_url('admin.php?page=fastcomments&isEU=false'), 'fastcomments_set_region')); ?>">I'm not in the EU</a>
                 </div>
             <?php } else { ?>
                 <h2><span class="fc-step-number">1</span> Where should we store your data?</h2>
                 <p>By default, your data is replicated globally across all data centers. Want to keep your data exclusively in the EU?</p>
                 <div class="fc-actions">
                     <a class="button-primary button-in-eu"
-                       href="?page=fastcomments&isEU=true">I'm in the EU</a>
+                       href="<?php echo esc_url(wp_nonce_url(admin_url('admin.php?page=fastcomments&isEU=true'), 'fastcomments_set_region')); ?>">I'm in the EU</a>
                 </div>
                 <p class="fc-hint">If you're not in the EU, continue to Step 2.</p>
             <?php } ?>

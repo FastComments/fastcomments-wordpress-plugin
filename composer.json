@@ -1,6 +1,6 @@
 {
     "name": "fastcomments/fastcomments-wordpress-plugin",
-    "description": "FastComments WordPress plugin. Composer is only used for the PHPCS dev tooling, the plugin has no runtime dependencies.",
+    "description": "FastComments WordPress plugin. Composer is only used for the PHPCS and PHPUnit dev tooling, the plugin has no runtime dependencies.",
     "license": "GPL-2.0-or-later",
     "config": {
         "allow-plugins": {
@@ -11,11 +11,13 @@
         "squizlabs/php_codesniffer": "^3.13",
         "wp-coding-standards/wpcs": "^3.4",
         "automattic/vipwpcs": "^3.1",
-        "dealerdirect/phpcodesniffer-composer-installer": "^1.2"
+        "dealerdirect/phpcodesniffer-composer-installer": "^1.2",
+        "phpunit/phpunit": "^9.6"
     },
     "scripts": {
         "post-install-cmd": "git config core.hooksPath .githooks",
         "post-update-cmd": "git config core.hooksPath .githooks",
-        "lint": "phpcs"
+        "lint": "phpcs",
+        "test": "phpunit"
     }
 }

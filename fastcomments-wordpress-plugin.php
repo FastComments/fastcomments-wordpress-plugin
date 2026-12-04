@@ -3,7 +3,7 @@
 Plugin Name: FastComments
 Plugin URI: https://fastcomments.com
 Description: A live, fast, privacy-focused commenting system with advanced spam prevention capabilities.
-Version: 3.19.11
+Version: 3.20.0
 Author: winrid @ FastComments
 License: GPL-2.0+
 */
@@ -13,8 +13,19 @@ if (!defined('WPINC')) {
     die;
 }
 
+// wp-cli loads plugins inside a function, where this would otherwise be a local that the rest of the plugin never sees.
+global $FASTCOMMENTS_VERSION;
 // A string, since a float would print 3.19.10 as "3.191", the same as 3.19.1.
-$FASTCOMMENTS_VERSION = '3.19.11';
+$FASTCOMMENTS_VERSION = '3.20.0';
+
+/**
+ * Who may connect, configure and sync FastComments. manage_options and not activate_plugins, which a site
+ * administrator on a multisite network does not have unless the network enables the plugins menu.
+ */
+function fc_can_manage()
+{
+    return current_user_can('manage_options');
+}
 
 require_once plugin_dir_path(__FILE__) . 'admin/fastcomments-admin.php';
 require_once plugin_dir_path(__FILE__) . 'public/fastcomments-public.php';
@@ -136,15 +147,44 @@ function fastcomments_cron()
 add_action('fastcomments_cron_hook', 'fastcomments_cron');
 add_action('fastcomments_send_comments_continue_hook', 'fastcomments_cron');
 
-// Keeps the FastComments account of a user current as they change in WordPress, so the user sync only has to run once.
+/**
+ * Keeps the FastComments account of a user current as they change in WordPress, so the user sync only has to run once.
+ * The user is sent when the request ends, for the site the change happened on. One save fires several user hooks, and
+ * on a network WordPress gives a new user a role on the current site and takes it away again before the request is
+ * over, so only by then is it known who changed and which sites they belong to.
+ */
 function fc_sync_changed_user($user_id)
 {
+    global $fc_changed_users;
+    if (!is_array($fc_changed_users)) {
+        $fc_changed_users = array();
+        add_action('shutdown', 'fc_flush_changed_users');
+    }
+    $fc_changed_users[get_current_blog_id()][(int)$user_id] = true;
+}
+
+function fc_flush_changed_users()
+{
+    global $fc_changed_users;
+    $changed_users = is_array($fc_changed_users) ? $fc_changed_users : array();
+    $fc_changed_users = array();
     require_once plugin_dir_path(__FILE__) . 'core/FastCommentsWordPressIntegration.php';
-    $fastcomments = new FastCommentsWordPressIntegration();
-    try {
-        $fastcomments->syncUser($user_id);
-    } catch (Exception $e) {
-        $fastcomments->log('error', 'FastComments failed to sync changed user ' . $user_id . ': ' . $e->getMessage());
+    foreach ($changed_users as $blog_id => $user_ids) {
+        $switched = is_multisite() && (int)$blog_id !== get_current_blog_id();
+        if ($switched) {
+            switch_to_blog($blog_id);
+        }
+        $fastcomments = new FastCommentsWordPressIntegration();
+        foreach ($user_ids as $user_id => $changed) {
+            try {
+                $fastcomments->syncUser($user_id);
+            } catch (Exception $e) {
+                $fastcomments->log('error', 'FastComments failed to sync changed user ' . $user_id . ': ' . $e->getMessage());
+            }
+        }
+        if ($switched) {
+            restore_current_blog();
+        }
     }
 }
 
@@ -158,20 +198,13 @@ function fc_sync_changed_user_meta($meta_id, $user_id, $meta_key)
     }
 }
 
-// Only members of the current site count on a network. A user added to this site from the network admin is new to it.
-function fc_sync_user_added_to_blog($user_id, $role, $blog_id)
-{
-    if ((int)$blog_id === get_current_blog_id()) {
-        fc_sync_changed_user($user_id);
-    }
-}
-
 add_action('user_register', 'fc_sync_changed_user');
 add_action('profile_update', 'fc_sync_changed_user');
 add_action('set_user_role', 'fc_sync_changed_user');
 add_action('add_user_role', 'fc_sync_changed_user');
 add_action('remove_user_role', 'fc_sync_changed_user');
-add_action('add_user_to_blog', 'fc_sync_user_added_to_blog', 10, 3);
+// WordPress switches to the site the user is added to before firing this, so the change is queued for that site.
+add_action('add_user_to_blog', 'fc_sync_changed_user');
 add_action('added_user_meta', 'fc_sync_changed_user_meta', 10, 3);
 add_action('updated_user_meta', 'fc_sync_changed_user_meta', 10, 3);
 add_action('deleted_user_meta', 'fc_sync_changed_user_meta', 10, 3);
@@ -198,12 +231,53 @@ function fastcomments_activate()
     $fastcomments->activate();
 }
 
-function fastcomments_deactivate()
+/** Runs $callback once in every site of the network, or once here on a single site. */
+function fc_for_each_site($callback)
 {
-    require_once plugin_dir_path(__FILE__) . 'core/FastCommentsWordPressIntegration.php';
+    if (!is_multisite()) {
+        call_user_func($callback);
+        return;
+    }
+    $offset = 0;
+    do {
+        $site_ids = get_sites(array('fields' => 'ids', 'number' => 100, 'offset' => $offset));
+        foreach ($site_ids as $site_id) {
+            switch_to_blog($site_id);
+            call_user_func($callback);
+            restore_current_blog();
+        }
+        $offset += 100;
+    } while (count($site_ids) === 100);
+}
+
+function fc_deactivate_site()
+{
     $fastcomments = new FastCommentsWordPressIntegration();
     $fastcomments->deactivate();
 }
+
+// WordPress runs this once for the whole network, in the main site, so the other sites have to be visited from here.
+function fastcomments_deactivate($network_wide = false)
+{
+    require_once plugin_dir_path(__FILE__) . 'core/FastCommentsWordPressIntegration.php';
+    if ($network_wide) {
+        fc_for_each_site('fc_deactivate_site');
+    } else {
+        fc_deactivate_site();
+    }
+}
+
+// WordPress only drops its own tables when a site is deleted from a network.
+function fc_drop_site_tables($tables, $site_id)
+{
+    global $wpdb;
+    $prefix = $wpdb->get_blog_prefix($site_id);
+    $tables[] = $prefix . 'fastcomments_comment_ids';
+    $tables[] = $prefix . 'fastcomments_event_ids';
+    return $tables;
+}
+
+add_filter('wpmu_drop_tables', 'fc_drop_site_tables', 10, 2);
 
 function fastcomments_update()
 {

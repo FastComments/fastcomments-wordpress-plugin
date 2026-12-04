@@ -8,42 +8,42 @@ class FastCommentsPublic {
                 'methods' => 'GET',
                 'callback' => array($this, 'handle_get_config_status_request'),
                 'permission_callback' => function () {
-                    return current_user_can('activate_plugins');
+                    return fc_can_manage();
                 }
             ));
             register_rest_route('fastcomments/v1', '/api/tick', array(
                 'methods' => 'GET',
                 'callback' => array($this, 'handle_tick_request'),
                 'permission_callback' => function () {
-                    return current_user_can('activate_plugins');
+                    return fc_can_manage();
                 }
             ));
             register_rest_route('fastcomments/v1', '/api/set-sso-enabled', array(
                 'methods' => 'PUT',
                 'callback' => array($this, 'handle_set_sso_enabled_request'),
                 'permission_callback' => function () {
-                    return current_user_can('activate_plugins');
+                    return fc_can_manage();
                 }
             ));
             register_rest_route('fastcomments/v1', '/api/sync-to-wp', array(
                 'methods' => 'PUT',
                 'callback' => array($this, 'handle_sync_to_wp_request'),
                 'permission_callback' => function () {
-                    return current_user_can('activate_plugins');
+                    return fc_can_manage();
                 }
             ));
             register_rest_route('fastcomments/v1', '/api/sync-to-fc', array(
                 'methods' => 'PUT',
                 'callback' => array($this, 'handle_sync_to_fc_request'),
                 'permission_callback' => function () {
-                    return current_user_can('activate_plugins');
+                    return fc_can_manage();
                 }
             ));
             register_rest_route('fastcomments/v1', '/api/sync-sso-users', array(
                 'methods' => 'PUT',
                 'callback' => array($this, 'handle_sync_sso_users_request'),
                 'permission_callback' => function () {
-                    return current_user_can('activate_plugins');
+                    return fc_can_manage();
                 }
             ));
         });
@@ -67,6 +67,18 @@ class FastCommentsPublic {
         return new WP_REST_Response(array('status' => 'success'), 200);
     }
 
+    /** The answer for an admin action that would sync with FastComments while this site is paused, or null when it may go ahead. */
+    private static function get_paused_response($fastcomments) {
+        if (!$fastcomments->isSyncPaused()) {
+            return null;
+        }
+        return new WP_REST_Response(array(
+            'status' => 'failure',
+            'code' => 'safe-mode',
+            'reason' => __('FastComments sync is paused on this site. Choose what this site is on the FastComments page first.', 'fastcomments'),
+        ), 200);
+    }
+
     public function handle_set_sso_enabled_request(WP_REST_Request $request) {
         $should_set_enabled = $request->get_param('is-enabled');
         if ($should_set_enabled == null) {
@@ -75,6 +87,10 @@ class FastCommentsPublic {
         require_once plugin_dir_path(__FILE__) . '../core/FastCommentsWordPressIntegration.php';
         $fastcomments = new FastCommentsWordPressIntegration();
         if ($should_set_enabled === true || $should_set_enabled === 'true') {
+            $paused_response = self::get_paused_response($fastcomments);
+            if ($paused_response) {
+                return $paused_response;
+            }
             $fastcomments->enableSSO();
         } else {
             $fastcomments->disableSSO();
@@ -88,6 +104,10 @@ class FastCommentsPublic {
         $skip = $request->get_param('skip');
         require_once plugin_dir_path(__FILE__) . '../core/FastCommentsWordPressIntegration.php';
         $fastcomments = new FastCommentsWordPressIntegration();
+        $paused_response = self::get_paused_response($fastcomments);
+        if ($paused_response) {
+            return $paused_response;
+        }
         $token = $fastcomments->getSettingValue('fastcomments_token');
         $site = FastCommentsPublic::getSite();
         $request_url = "$site/integrations/v1/comments?token=$token";
@@ -98,8 +118,8 @@ class FastCommentsPublic {
             $request_url .= "&skip=$skip";
         }
         $get_comments_response_raw = $fastcomments->makeHTTPRequest('GET', $request_url, null);
-        $get_comments_response = json_decode($get_comments_response_raw->responseBody);
-        if ($get_comments_response->status === 'success') {
+        $get_comments_response = $get_comments_response_raw->responseBody ? json_decode($get_comments_response_raw->responseBody) : null;
+        if ($get_comments_response && isset($get_comments_response->status) && $get_comments_response->status === 'success') {
             $count = count($get_comments_response->comments);
             if ($count > 0) {
                 $mappings = array();
@@ -145,6 +165,10 @@ class FastCommentsPublic {
 
         require_once plugin_dir_path(__FILE__) . '../core/FastCommentsWordPressIntegration.php';
         $fastcomments = new FastCommentsWordPressIntegration();
+        $paused_response = self::get_paused_response($fastcomments);
+        if ($paused_response) {
+            return $paused_response;
+        }
 
         if ($reset) {
             $fastcomments->setSettingValue('fastcomments_stream_last_send_timestamp', null);
@@ -168,6 +192,10 @@ class FastCommentsPublic {
 
         require_once plugin_dir_path(__FILE__) . '../core/FastCommentsWordPressIntegration.php';
         $fastcomments = new FastCommentsWordPressIntegration();
+        $paused_response = self::get_paused_response($fastcomments);
+        if ($paused_response) {
+            return $paused_response;
+        }
 
         if (!$fastcomments->getSettingValue('fastcomments_sso_enabled')) {
             return new WP_REST_Response(array('status' => 'failure', 'reason' => 'SSO must be enabled to sync users.'), 200);
@@ -195,18 +223,27 @@ class FastCommentsPublic {
         $isSSOEnabled = $ssoKey && get_option('fastcomments_sso_enabled');
         $userId = null;
         $wp_user = wp_get_current_user();
+        // On a copy of the site visitors still see the real comments, but must not post into the live site's threads
+        // or be signed in as its users.
+        $isCopy = FastCommentsPublic::is_widget_read_only();
         return array(
             'tenantId' => get_option('fastcomments_tenant_id') ? get_option('fastcomments_tenant_id') : 'demo',
             'urlId' => strval($post->ID),
             'url' => get_permalink($post),
-            'readonly' => 'open' != $post->comment_status,
-            'sso' => $isSSOEnabled ? FastCommentsPublic::getSSOConfig($ssoKey, $wp_user) : null,
+            'readonly' => $isCopy || 'open' != $post->comment_status,
+            'sso' => $isSSOEnabled && !$isCopy ? FastCommentsPublic::getSSOConfig($ssoKey, $wp_user) : null,
             'apiHost' => null, // For local builds, the CI system will replace this with localhost. This mechanism prevents us from having to read files etc at run time for production sites.
             'commentMeta' => array(
                 'wpPostId' => $post->ID,
                 'wpUserId' => $wp_user ? $wp_user->ID : null
             )
         );
+    }
+
+    public static function is_widget_read_only() {
+        require_once plugin_dir_path(__FILE__) . '../core/FastCommentsWordPressIntegration.php';
+        $fastcomments = new FastCommentsWordPressIntegration();
+        return $fastcomments->isWidgetReadOnly();
     }
 
     /** The FastComments SSO user for a WordPress user. Shared by the SSO login payload and the user sync, so both describe a user the same way. */

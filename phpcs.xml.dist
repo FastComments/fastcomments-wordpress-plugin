@@ -5,6 +5,8 @@
     <file>.</file>
     <exclude-pattern>/vendor/*</exclude-pattern>
     <exclude-pattern>/node_modules/*</exclude-pattern>
+    <!-- Never shipped, and the test double has to write files. -->
+    <exclude-pattern>/tests/*</exclude-pattern>
 
     <arg name="extensions" value="php"/>
     <arg value="s"/>

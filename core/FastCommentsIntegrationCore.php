@@ -92,12 +92,12 @@ abstract class FastCommentsIntegrationCore {
         $token = $this->getSettingValue("fastcomments_token");
         $apiSecretResponseRaw = $this->makeHTTPRequest('GET', "$this->baseUrl/api-secret?token=$token", null);
         $this->log('debug', 'Secret Token Fetch Response Code:' . $apiSecretResponseRaw->responseStatusCode);
-        $apiSecretResponse = json_decode($apiSecretResponseRaw->responseBody);
-        if ($apiSecretResponse->status === 'success' && $apiSecretResponse->secret) {
+        $apiSecretResponse = $apiSecretResponseRaw->responseBody ? json_decode($apiSecretResponseRaw->responseBody) : null;
+        if ($apiSecretResponse && isset($apiSecretResponse->status) && $apiSecretResponse->status === 'success' && !empty($apiSecretResponse->secret)) {
             $this->setSettingValue('fastcomments_sso_key', $apiSecretResponse->secret);
             $this->setSettingValue('fastcomments_sso_enabled', true);
         } else {
-            $this->log('error', $apiSecretResponse->reason);
+            $this->log('error', $apiSecretResponse && isset($apiSecretResponse->reason) ? $apiSecretResponse->reason : "Secret fetch failed with status code: {$apiSecretResponseRaw->responseStatusCode}");
             throw new RuntimeException("API did not return success response when trying to get the key!");
         }
     }
@@ -136,7 +136,7 @@ abstract class FastCommentsIntegrationCore {
         $token = $this->getSettingValue('fastcomments_token');
         if ($token) {
             $domainName = $this->getDomain();
-            $rawTokenUpsertResponse = $this->makeHTTPRequest('PUT', "$this->baseUrl/token?token=$token&integrationType=$this->integrationType&domain=$domainName", null);
+            $rawTokenUpsertResponse = $this->makeHTTPRequest('PUT', "$this->baseUrl/token?token=$token&integrationType=$this->integrationType&domain=" . rawurlencode($domainName), null);
 
             if ($rawTokenUpsertResponse->responseStatusCode !== 200) {
                 $this->log('warn', "Token validation HTTP request failed with status code: {$rawTokenUpsertResponse->responseStatusCode}");
@@ -161,13 +161,11 @@ abstract class FastCommentsIntegrationCore {
 
             $this->log('debug', "Token validation response: status={$status} isTokenValidated=" . var_export($isValidated, true) . " tenantId=" . var_export($tenantId, true));
 
-            if ($status === 'success') {
-                $this->setSettingValue('fastcomments_token_domain_sent', $domainName);
-            }
             if ($status === 'success' && $isValidated === true && !empty($tenantId)) {
                 $this->setSettingValue('fastcomments_tenant_id', $tenantId);
                 $this->setSettingValue('fastcomments_token_validated', true);
                 $this->log('info', "Token validated successfully, tenant_id set to {$tenantId}");
+                $this->onTokenValidated($tokenUpsertResponse);
             } else if ($status === 'success' && $isValidated === true) {
                 $this->log('warn', "Token validated but tenantId was empty/null - not setting tenant_id");
             } else if ($status === 'success' && $isValidated === false) {
@@ -187,23 +185,8 @@ abstract class FastCommentsIntegrationCore {
         return null;
     }
 
-    /**
-     * The token's domain decides which of the account's comments FastComments sends this site, and the token
-     * only carries it from when it was created. Re-send it when the home URL changes, e.g. after moving off a
-     * staging host, so the comments keep flowing.
-     */
-    public function refreshTokenDomain($token) {
-        $domainName = $this->getDomain();
-        if ($this->getSettingValue('fastcomments_token_domain_sent') === $domainName) {
-            return;
-        }
-        $response = $this->makeHTTPRequest('PUT', "$this->baseUrl/token?token=$token&integrationType=$this->integrationType&domain=" . rawurlencode($domainName), null);
-        if ($response->responseStatusCode === 200) {
-            $this->setSettingValue('fastcomments_token_domain_sent', $domainName);
-            $this->log('info', "Sent the site domain [$domainName] to FastComments.");
-        } else {
-            $this->log('warn', "Sending the site domain [$domainName] to FastComments failed with status code: {$response->responseStatusCode}");
-        }
+    /** Called with the registration response once FastComments confirms the token belongs to a tenant. */
+    protected function onTokenValidated($tokenUpsertResponse) {
     }
 
     public function integrationStatePollNext() {
@@ -213,7 +196,6 @@ abstract class FastCommentsIntegrationCore {
         $this->retryPendingIdMappings();
         $token = $this->getSettingValue('fastcomments_token');
         if ($token) {
-            $this->refreshTokenDomain($token);
             $lastFetchDate = $this->getSettingValue('fastcomments_stream_last_fetch_timestamp', true);
             $lastFetchDateToSend = $lastFetchDate ? $lastFetchDate : 0;
             $this->log('debug', "Polling next commands for fromDateTime=[$lastFetchDateToSend].");
@@ -256,8 +238,8 @@ abstract class FastCommentsIntegrationCore {
             $fromDateTimeToSend = $fromDateTime ? $fromDateTime : 0;
             $this->log('debug', "Send events command loop... Fetching events fromDateTime=[$fromDateTimeToSend]");
             $rawIntegrationEventsResponse = $this->makeHTTPRequest('GET', "$this->baseUrl/events?token=$token&fromDateTime=$fromDateTimeToSend", null);
-            $response = json_decode($rawIntegrationEventsResponse->responseBody);
-            if ($response->status === 'success') {
+            $response = $rawIntegrationEventsResponse->responseBody ? json_decode($rawIntegrationEventsResponse->responseBody) : null;
+            if ($response && isset($response->status) && $response->status === 'success') {
                 $count = count($response->events);
                 $this->log('info', "Got events count=[$count] hasMore=[$response->hasMore]");
                 if ($response->events && count($response->events) > 0) {
@@ -267,7 +249,7 @@ abstract class FastCommentsIntegrationCore {
                 $hasMore = !!$response->hasMore;
                 $this->setSettingValue('fastcomments_stream_last_fetch_timestamp', $fromDateTime, false);
             } else {
-                $this->log('error', "Failed to get events: {$rawIntegrationEventsResponse}");
+                $this->log('error', "Failed to get events, status code=[{$rawIntegrationEventsResponse->responseStatusCode}]");
                 break;
             }
         }
@@ -630,7 +612,6 @@ abstract class FastCommentsIntegrationCore {
         $settingsToForget = array(
             'fastcomments_tenant_id',
             'fastcomments_token_validated',
-            'fastcomments_token_domain_sent',
             'fastcomments_setup',
             'fastcomments_stream_last_fetch_timestamp',
             'fastcomments_stream_last_send_timestamp',

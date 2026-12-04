@@ -1,7 +1,7 @@
 <?php global $post; ?>
 <div id="fastcomments-widget"></div>
 <?php
-    if (!get_option('fastcomments_tenant_id') && current_user_can('activate_plugins')) {
+    if (!get_option('fastcomments_tenant_id') && fc_can_manage()) {
         ?>
             <div style="text-align: center">
                 <div style="margin-bottom: 20px">FastComments is not yet setup!</div>
@@ -26,7 +26,11 @@
 
         // AMP strips custom JS, so render the server-side comments in an amp-iframe instead of the JS widget.
         $is_amp = (function_exists('amp_is_request') && amp_is_request()) || (function_exists('is_amp_endpoint') && is_amp_endpoint());
-        if ($is_amp) {
+        // The server-rendered comments always accept new comments, so a read-only copy of the site cannot use them.
+        $can_use_ssr = !FastCommentsPublic::is_widget_read_only();
+        if ($is_amp && !$can_use_ssr) {
+            // AMP cannot run the read-only widget either, so a copy shows no comments on AMP pages.
+        } else if ($is_amp) {
             ?>
             <amp-iframe
                     src="<?php echo esc_url($fastcomments_url); ?>"
@@ -70,6 +74,7 @@
                 })();
             ";
             wp_add_inline_script('fastcomments_widget_embed', $script, 'before');
+            if ($can_use_ssr) {
             ?>
             <noscript>
                 <iframe
@@ -84,6 +89,7 @@
                 ></iframe>
             </noscript>
             <?php
+            }
         }
     }
 ?>

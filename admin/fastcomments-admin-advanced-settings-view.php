@@ -5,6 +5,7 @@
         <span class="text">FastComments.com</span>
     </a>
     <a class="fc-back" href="<?php echo esc_url(admin_url('admin.php?page=fastcomments')); ?>">&larr; Dashboard</a>
+    <?php fc_render_site_status_panel(); ?>
     <div class="fc-card">
         <h3>Advanced Settings</h3>
         <?php
@@ -123,6 +124,7 @@
             </p>
         </form>
     </div>
+    <?php fc_render_site_connection_settings(); ?>
 </div>
 <?php
 global $FASTCOMMENTS_VERSION;

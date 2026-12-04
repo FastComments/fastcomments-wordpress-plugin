@@ -3,6 +3,7 @@
         <img src="<?php echo esc_url(plugin_dir_url(dirname(__FILE__))); ?>/admin/images/logo-50.png" alt="FastComments Logo" title="FastComments Logo">
         <span class="text">FastComments.com</span>
     </a>
+    <?php fc_render_site_status_panel(); ?>
     <div class="tiles">
         <a href="<?php echo esc_url(FastCommentsPublic::getSite()) ?>/auth/my-account/" target="_blank">
             <img src="<?php echo esc_url(plugin_dir_url(dirname(__FILE__))); ?>/admin/images/home.png" alt="My FastComments Account" title="My FastComments Account"/>
@@ -20,6 +21,8 @@
             <img src="<?php echo esc_url(plugin_dir_url(dirname(__FILE__))); ?>/admin/images/download.png" alt="Export Comments" title="Export Comments"/>
             <div>Export Comments</div>
         </a>
+        <?php // The remaining tiles carry the sync token or change the connection. ?>
+        <?php if (fc_can_manage()) { ?>
         <a href="<?php echo esc_url(FastCommentsPublic::getSite()) ?>/auth/my-account/integrations/v1/setup?token=<?php echo rawurlencode(get_option("fastcomments_token")) ?>&hasAccount=true" target="_blank">
             <img src="<?php echo esc_url(plugin_dir_url(dirname(__FILE__))); ?>/admin/images/sync-status.png" alt="Check Integration Status" title="Check Integration Status"/>
             <div>Check Integration Status</div>
@@ -40,5 +43,6 @@
             <img src="<?php echo esc_url(plugin_dir_url(dirname(__FILE__))); ?>/admin/images/settings.png" alt="Advanced Settings" title="Advanced Settings"/>
             <div>Advanced Settings</div>
         </a>
+        <?php } ?>
     </div>
 </div>

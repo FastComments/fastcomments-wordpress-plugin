@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../public/fastcomments-public.php';
 require __DIR__ . '/FastCommentsIntegrationCore.php';
+require_once __DIR__ . '/FastCommentsSiteIdentity.php';
 
 class FastCommentsWordPressIntegration extends FastCommentsIntegrationCore {
 
@@ -70,6 +71,12 @@ class FastCommentsWordPressIntegration extends FastCommentsIntegrationCore {
             }
             $this->ensure_plugin_dependencies();
             $this->setSettingValue('fastcomments_version', $FASTCOMMENTS_VERSION);
+
+            // Earlier versions registered the token from the cron without an admin opening setup. A site that was
+            // mid-setup when it upgraded keeps going. On a network, sub-sites nobody set up have such a token too, so they wait.
+            if (!is_multisite() && $this->getSettingValue('fastcomments_token') && !$this->getSettingValue('fastcomments_token_validated') && !get_option('fastcomments_setup_opened_at')) {
+                update_option('fastcomments_setup_opened_at', time());
+            }
         }
     }
 
@@ -125,25 +132,46 @@ class FastCommentsWordPressIntegration extends FastCommentsIntegrationCore {
         wp_clear_scheduled_hook('fastcomments_send_comments_continue_hook');
     }
 
+    /** Every option that ties this site to a FastComments account, or records how far its sync got. */
+    public static function getConnectionOptionNames() {
+        return array(
+            'fastcomments_token',
+            'fastcomments_tenant_id',
+            'fastcomments_token_validated',
+            'fastcomments_setup',
+            'fastcomments_setup_opened_at',
+            'fastcomments_sso_key',
+            'fastcomments_sso_enabled',
+            'fastcomments_stream_last_fetch_timestamp',
+            'fastcomments_stream_last_send_timestamp',
+            'fastcomments_stream_last_send_id',
+            'fastcomments_pending_id_mappings',
+            'fastcomments_sso_users_last_sent_id',
+            'fastcomments_sso_users_synced_at',
+            'fastcomments_site_pin',
+            'fastcomments_site_copy_pin',
+            'fastcomments_site_server_mismatch',
+            'fastcomments_site_notice_emailed',
+            'fastcomments_token_domain_sent', // written by versions before the site pin
+            'lock_commandSendComments',
+        );
+    }
+
+    private function clearConnection() {
+        foreach (self::getConnectionOptionNames() as $option_name) {
+            delete_option($option_name);
+        }
+        wp_clear_scheduled_hook('fastcomments_send_comments_continue_hook');
+    }
+
     public function deactivate() {
+        $this->clearConnection();
         delete_option('fc_fastcomments_comment_ids_version');
-        delete_option('fastcomments_token');
-        delete_option('fastcomments_tenant_id');
-        delete_option('fastcomments_setup');
-        delete_option('fastcomments_sso_key');
-        delete_option('fastcomments_sso_enabled');
         delete_option('fastcomments_cron');
         delete_option('fastcomments_version');
-        delete_option('fastcomments_stream_last_fetch_timestamp');
-        delete_option('fastcomments_stream_last_send_timestamp');
-        delete_option('fastcomments_stream_last_send_id');
         delete_option('fastcomments_comment_sent_count');
         delete_option('fastcomments_log_level');
-        delete_option('fastcomments_pending_id_mappings');
         delete_option('fastcomments_sync_interval');
-        delete_option('fastcomments_sso_users_last_sent_id');
-        delete_option('fastcomments_sso_users_synced_at');
-        delete_option('fastcomments_token_domain_sent');
 
         wp_clear_scheduled_hook('fastcomments_cron_hook');
         wp_clear_scheduled_hook('fastcomments_send_comments_continue_hook');
@@ -157,25 +185,6 @@ class FastCommentsWordPressIntegration extends FastCommentsIntegrationCore {
         $wpdb->query("DELETE FROM {$wpdb->prefix}fastcomments_event_ids");
         // phpcs:enable WordPress.DB.DirectDatabaseQuery
         delete_metadata('comment', 0, 'fastcomments_id', '', true);
-    }
-
-    // note - if the user uninstalls and re-installs - duplicate data my occur as we cleanup the tables to prevent duplicates.
-    public function uninstall() {
-        global $wpdb;
-
-        $was_drop_successful = $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}fastcomments_comment_ids");
-
-        if (!$was_drop_successful) {
-            $this->log('warn', "Dropping of {$wpdb->prefix}fastcomments_comment_ids was not successful!");
-        }
-
-        $was_drop_successful = $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}fastcomments_event_ids");
-
-        if (!$was_drop_successful) {
-            $this->log('warn', "Dropping of {$wpdb->prefix}fastcomments_event_ids was not successful!");
-        }
-
-        // TODO cleanup comment meta items where key = fastcomments_id etc (there is an index on key)
     }
 
     private static $logLevels = array(
@@ -203,7 +212,258 @@ class FastCommentsWordPressIntegration extends FastCommentsIntegrationCore {
     }
 
     public function getDomain() {
-        return get_home_url();
+        return $this->getSiteUrl();
+    }
+
+    /**
+     * The address this site is connected under. The home option and not home_url(): plugins that serve each language
+     * from its own domain filter home_url() per request, which would make one site look like several.
+     */
+    public function getSiteUrl() {
+        return (string) apply_filters('fastcomments_site_url', get_option('home'));
+    }
+
+    private function getSiteHash() {
+        return FastCommentsSiteIdentity::hash($this->getSiteUrl());
+    }
+
+    // Labels are base64 so that a search-and-replace of the site's address leaves them alone, like the hash next to them.
+    private static function encodeSiteLabel($label) {
+        // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+        return base64_encode((string) $label);
+    }
+
+    private static function decodeSiteLabel($stored) {
+        // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode
+        $label = is_string($stored) ? base64_decode($stored, true) : false;
+        return $label ? $label : '';
+    }
+
+    private function isConnected() {
+        return $this->getSettingValue('fastcomments_tenant_id') && $this->getSettingValue('fastcomments_token');
+    }
+
+    private function getServerMismatch() {
+        $mismatch = get_option('fastcomments_site_server_mismatch');
+        return is_array($mismatch) && isset($mismatch['for']) && $mismatch['for'] === $this->getSiteHash() ? $mismatch : null;
+    }
+
+    /** One of the FastCommentsSiteIdentity::STATE_ values. */
+    public function getSiteState() {
+        $pin = get_option('fastcomments_site_pin');
+        $server_mismatch = $this->getServerMismatch();
+        return FastCommentsSiteIdentity::resolveState(
+            $this->isConnected(),
+            is_array($pin) && isset($pin['hash']) ? $pin['hash'] : '',
+            $this->getSiteHash(),
+            (string) get_option('fastcomments_site_copy_pin'),
+            $server_mismatch ? $server_mismatch['for'] : '',
+            defined('FASTCOMMENTS_SAFE_MODE') ? (bool) FASTCOMMENTS_SAFE_MODE : null
+        );
+    }
+
+    public function isSyncPaused() {
+        return FastCommentsSiteIdentity::isSyncPaused($this->getSiteState());
+    }
+
+    public function isWidgetReadOnly() {
+        // wp_get_environment_type is WP 5.5+
+        $environment_type = function_exists('wp_get_environment_type') ? wp_get_environment_type() : 'production';
+        return FastCommentsSiteIdentity::isWidgetReadOnly($this->getSiteState(), $environment_type);
+    }
+
+    /** The address FastComments has this connection registered to, as far as this site knows. Empty when unknown. */
+    public function getRegisteredSiteLabel() {
+        $server_mismatch = $this->getServerMismatch();
+        if ($server_mismatch && isset($server_mismatch['label'])) {
+            return self::decodeSiteLabel($server_mismatch['label']);
+        }
+        $pin = get_option('fastcomments_site_pin');
+        return is_array($pin) && isset($pin['label']) ? self::decodeSiteLabel($pin['label']) : '';
+    }
+
+    public function getCurrentSiteLabel() {
+        return FastCommentsSiteIdentity::normalize($this->getSiteUrl());
+    }
+
+    /** Whether FastComments itself refused this address, as opposed to this site noticing its address changed. */
+    public function isRefusedByServer() {
+        return $this->getServerMismatch() !== null;
+    }
+
+    private function pinSite() {
+        $site_url = $this->getSiteUrl();
+        update_option('fastcomments_site_pin', array(
+            'hash' => FastCommentsSiteIdentity::hash($site_url),
+            'label' => self::encodeSiteLabel(FastCommentsSiteIdentity::normalize($site_url)),
+        ));
+        delete_option('fastcomments_site_copy_pin');
+        delete_option('fastcomments_site_server_mismatch');
+        delete_option('fastcomments_site_notice_emailed');
+    }
+
+    protected function onTokenValidated($tokenUpsertResponse) {
+        // A server that predates the site check sends no verdict. The site that just completed setup is the owner.
+        if (!isset($tokenUpsertResponse->siteMatches) || $tokenUpsertResponse->siteMatches === true) {
+            $this->pinSite();
+        }
+    }
+
+    private function recordServerSiteMismatch($response_body) {
+        $response = $response_body ? json_decode($response_body) : null;
+        if (!$response || !isset($response->code) || $response->code !== 'site-mismatch') {
+            return;
+        }
+        $registered = isset($response->registeredDomain) ? (string) $response->registeredDomain : '';
+        if ($registered && isset($response->registeredSitePath) && $response->registeredSitePath && $response->registeredSitePath !== '/') {
+            $registered .= $response->registeredSitePath;
+        }
+        update_option('fastcomments_site_server_mismatch', array(
+            'for' => $this->getSiteHash(),
+            'label' => self::encodeSiteLabel($registered),
+        ));
+        $this->log('warn', 'FastComments has this connection registered to another site, pausing sync.');
+    }
+
+    private function registerSite($is_move) {
+        $token = $this->getSettingValue('fastcomments_token');
+        $url = "$this->baseUrl/token?token=$token&integrationType=$this->integrationType&domain=" . rawurlencode($this->getSiteUrl());
+        if ($is_move) {
+            $url .= '&siteMoved=1';
+        }
+        $raw_response = $this->makeHTTPRequest('PUT', $url, null, true);
+        $response = $raw_response->responseBody ? json_decode($raw_response->responseBody) : null;
+        $result = new stdClass();
+        $result->isAccepted = $raw_response->responseStatusCode === 200 && $response && isset($response->status) && $response->status === 'success'
+            && isset($response->siteMatches) && $response->siteMatches === true;
+        $result->tenantId = $response && !empty($response->tenantId) && !empty($response->isTokenValidated) ? $response->tenantId : null;
+        $result->reason = $response && isset($response->reason) ? (string) $response->reason : '';
+        return $result;
+    }
+
+    /**
+     * Asks FastComments whether this site is the one the connection is registered to, without claiming it. Used by a
+     * site connected before pins existed, and by one FastComments refused, which may have been fixed on the other side since.
+     */
+    private function checkSiteWithServer() {
+        $registration = $this->registerSite(false);
+        if (!$registration->isAccepted) {
+            return;
+        }
+        $this->pinSite();
+        if ($registration->tenantId && $registration->tenantId !== $this->getSettingValue('fastcomments_tenant_id')) {
+            // Registering acknowledged a pending move to another tenant on the server, so handle it as that command would have been.
+            $this->commandRevalidateToken();
+        }
+    }
+
+    /** "This is a copy": stay paused for as long as the site runs at this address. */
+    public function resolveSiteCopy() {
+        update_option('fastcomments_site_copy_pin', $this->getSiteHash());
+        $this->cancelSendCommentsContinuation();
+        return array('status' => 'success');
+    }
+
+    /** "The site moved": this address takes over the connection, and the site at the old address is refused from now on. */
+    public function resolveSiteMoved() {
+        $registration = $this->registerSite(true);
+        if (!$registration->isAccepted) {
+            return array(
+                'status' => 'failure',
+                'reason' => $registration->reason ? $registration->reason : __('FastComments could not be reached. Try again in a minute.', 'fastcomments'),
+            );
+        }
+        $this->pinSite();
+        if ($registration->tenantId) {
+            $this->setSettingValue('fastcomments_tenant_id', $registration->tenantId);
+        }
+        $this->removeSendCommentsLock();
+        // Picks up an upload or id mappings that were cut off when the site paused.
+        $this->scheduleSendCommentsContinuation(0, true);
+        return array('status' => 'success');
+    }
+
+    /**
+     * "This is a new site": forget the copied connection and start setup over. Nothing is sent to FastComments,
+     * because the token being forgotten still belongs to the site this one was copied from.
+     */
+    public function disconnectSite() {
+        $this->clearConnection();
+        $this->clearSyncData();
+        $this->startSetup();
+        return array('status' => 'success');
+    }
+
+    /** Creates the token and opens the window in which the cron may register it. Called when an admin opens setup. */
+    public function startSetup() {
+        if (!$this->getSettingValue('fastcomments_token')) {
+            $this->integrationStateCreateToken();
+        }
+        if (!$this->getSettingValue('fastcomments_token_validated')) {
+            update_option('fastcomments_setup_opened_at', time());
+        }
+    }
+
+    /** A setup the admin walked away from stops registering itself after this long. Longer than the default daily sync. */
+    const SETUP_WINDOW_SECONDS = 604800;
+
+    /**
+     * A site that was never connected only talks to FastComments while an admin is setting it up. Otherwise every
+     * site of a network where the plugin is active would register itself without anybody asking.
+     */
+    private function canContactFastComments() {
+        if (!$this->getSettingValue('fastcomments_token')) {
+            return false;
+        }
+        if ($this->getSettingValue('fastcomments_tenant_id')) {
+            return true;
+        }
+        $opened_at = (int) get_option('fastcomments_setup_opened_at');
+        return $opened_at > 0 && time() - $opened_at < self::SETUP_WINDOW_SECONDS;
+    }
+
+    public function tick() {
+        if (!$this->canContactFastComments()) {
+            return;
+        }
+        $state = $this->getSiteState();
+        $is_validated = $this->getSettingValue('fastcomments_token_validated');
+        if ($is_validated && ($state === FastCommentsSiteIdentity::STATE_UNPINNED || ($state === FastCommentsSiteIdentity::STATE_MISMATCH && $this->isRefusedByServer()))) {
+            $this->checkSiteWithServer();
+            $state = $this->getSiteState();
+        }
+        if (FastCommentsSiteIdentity::isSyncPaused($state)) {
+            $this->log('debug', "Sync is paused, site state is $state.");
+            if ($state === FastCommentsSiteIdentity::STATE_MISMATCH) {
+                $this->emailAdminAboutMismatch();
+            }
+            return;
+        }
+        parent::tick();
+    }
+
+    /** An admin may not log in for weeks, and until one answers the notice the site does not sync. */
+    private function emailAdminAboutMismatch() {
+        $site_hash = $this->getSiteHash();
+        if (get_option('fastcomments_site_notice_emailed') === $site_hash) {
+            return;
+        }
+        update_option('fastcomments_site_notice_emailed', $site_hash);
+        if (!apply_filters('fastcomments_send_site_mismatch_email', true)) {
+            return;
+        }
+        $registered = $this->getRegisteredSiteLabel();
+        $current = $this->getCurrentSiteLabel();
+        /* translators: %s: the site's address */
+        $subject = sprintf(__('FastComments sync is paused on %s', 'fastcomments'), $current);
+        $message = $registered
+            /* translators: 1: address the site was connected at, 2: address the site runs at now */
+            ? sprintf(__('FastComments was connected at %1$s. This site is at %2$s.', 'fastcomments'), $registered, $current)
+            /* translators: %s: the site's address */
+            : sprintf(__('FastComments is connected to a different site than %s.', 'fastcomments'), $current);
+        $message .= "\n\n" . __('Comments and users stop syncing until an administrator chooses whether this site is a copy, has moved, or is a new site:', 'fastcomments');
+        $message .= "\n" . admin_url('admin.php?page=fastcomments');
+        wp_mail(get_option('admin_email'), $subject, $message);
     }
 
     public function getSettingValue($settingName, $fromDB = false) {
@@ -315,7 +575,21 @@ class FastCommentsWordPressIntegration extends FastCommentsIntegrationCore {
         return null;
     }
 
-    public function makeHTTPRequest($method, $url, $body) {
+    /**
+     * Every request to FastComments goes through here, which makes this the one place a paused site is held back.
+     * @param bool $allowInSafeMode Only for asking FastComments which site owns the connection, or claiming it on an admin's say-so.
+     */
+    public function makeHTTPRequest($method, $url, $body, $allowInSafeMode = false) {
+        $result = new stdClass();
+        if (!$allowInSafeMode && $this->isSyncPaused()) {
+            $this->log('debug', "Not sending $method request, sync is paused on this site.");
+            $result->responseStatusCode = 409;
+            $result->responseBody = wp_json_encode(array('status' => 'failed', 'code' => 'safe-mode', 'reason' => 'Sync is paused on this site.'));
+            return $result;
+        }
+        // FastComments refuses a site whose address is not the one the token is registered to.
+        $url .= (strpos($url, '?') === false ? '?' : '&') . 'siteUrl=' . rawurlencode($this->getSiteUrl());
+
         // Use longer timeout for POST requests (comment uploads can take time with large batches)
         $timeout = ($method === 'POST' && $body) ? 60 : 20;
         $rawResult = wp_remote_request($url, array(
@@ -326,7 +600,6 @@ class FastCommentsWordPressIntegration extends FastCommentsIntegrationCore {
             'data_format' => $body ? 'body' : 'query'
         ));
 
-        $result = new stdClass();
         if ($rawResult instanceof WP_Error) {
             $this->log('error', "Request for $url errored out.");
             $result->responseStatusCode = 500;
@@ -334,11 +607,10 @@ class FastCommentsWordPressIntegration extends FastCommentsIntegrationCore {
         } else {
             $result->responseStatusCode = $rawResult['response']['code'];
             $result->responseBody = $rawResult['body'];
+            if ($result->responseStatusCode === 409) {
+                $this->recordServerSiteMismatch($result->responseBody);
+            }
         }
-
-//        echo "Response URL " . $method . " " . $url . "\n";
-//        echo "Response Code " . $result->responseStatusCode . "\n";
-//        echo "Response Body " . $result->responseBody . "\n";
 
         return $result;
     }
@@ -678,9 +950,10 @@ class FastCommentsWordPressIntegration extends FastCommentsIntegrationCore {
      * @return bool Whether the user was sent and accepted.
      */
     public function syncUser($user_id) {
-        // One save fires several user hooks (set_user_role, then profile_update), so the same payload is only sent once per request.
-        static $sent = array();
         if (!$this->getSettingValue('fastcomments_sso_enabled')) {
+            return false;
+        }
+        if ($this->isSyncPaused()) {
             return false;
         }
         $token = $this->getSettingValue('fastcomments_token');
@@ -694,13 +967,7 @@ class FastCommentsWordPressIntegration extends FastCommentsIntegrationCore {
         if (!$wp_user) {
             return false;
         }
-        $fc_user = $this->wp_to_fc_user($wp_user);
-        $key = md5(wp_json_encode($fc_user));
-        if (isset($sent[$key])) {
-            return true;
-        }
-        $sent[$key] = true;
         $this->log('debug', "Syncing changed user $user_id to FastComments.");
-        return $this->sendSSOUser($token, $fc_user);
+        return $this->sendSSOUser($token, $this->wp_to_fc_user($wp_user));
     }
 }

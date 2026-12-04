@@ -23,10 +23,17 @@
 
 #fastcomments-admin {
     max-width: 880px;
-    margin: 24px 0;
+    /* WordPress pads the content area on the left only, so the right gap is ours to match. */
+    margin: 24px 20px 24px 0;
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     color: var(--fc-text);
     line-height: 1.5;
+}
+
+@media screen and (max-width: 782px) {
+    #fastcomments-admin {
+        margin-right: 10px;
+    }
 }
 
 /* ---- Header / Logo ---- */
@@ -161,6 +168,24 @@
 
 #fastcomments-admin .fc-card h3:first-child {
     margin-top: 0;
+}
+
+/* ---- Site Connection ---- */
+
+#fastcomments-admin .fc-site-card-issue {
+    border-color: var(--fc-warning);
+}
+
+#fastcomments-admin .fc-site-card-success {
+    border-color: var(--fc-success);
+}
+
+#fastcomments-admin .fc-site-card p {
+    margin: 0 0 12px;
+}
+
+#fastcomments-admin .fc-site-card p:last-child {
+    margin-bottom: 0;
 }
 
 /* ---- Page Headings ---- */

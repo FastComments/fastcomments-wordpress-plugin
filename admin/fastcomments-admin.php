@@ -2,10 +2,18 @@
 
 require_once plugin_dir_path(__FILE__) . '../public/fastcomments-public.php';
 require_once plugin_dir_path(__FILE__) . '../core/FastCommentsWordPressIntegration.php';
-$fastcomments = new FastCommentsWordPressIntegration();
-$token = $fastcomments->getSettingValue('fastcomments_token');
-if (!$token) {
-    $fastcomments->integrationStateCreateToken();
+
+/**
+ * The token is created when an admin opens setup, not on every page load: on a network where the plugin is active
+ * everywhere, each site would otherwise register itself with FastComments without anybody having asked for it.
+ */
+function fc_ensure_setup_started()
+{
+    if (!fc_can_manage()) {
+        return;
+    }
+    $fastcomments = new FastCommentsWordPressIntegration();
+    $fastcomments->startSetup();
 }
 
 function fc_contruct_admin_menu()
@@ -101,8 +109,10 @@ function fc_construct_admin_bar($wp_admin_bar)
     $wp_admin_bar->add_node($fastcomments_moderate_node_args);
     $wp_admin_bar->add_node($fastcomments_analytics_node_args);
     $wp_admin_bar->add_node($fastcomments_customize_node_args);
-    $wp_admin_bar->add_node($fastcomments_manual_sync_node_args);
-    $wp_admin_bar->add_node($fastcomments_support_node_args);
+    if (fc_can_manage()) {
+        $wp_admin_bar->add_node($fastcomments_manual_sync_node_args);
+        $wp_admin_bar->add_node($fastcomments_support_node_args);
+    }
     $wp_admin_bar->add_node($fastcomments_configure_node_args);
 }
 
@@ -125,7 +135,13 @@ function fc_render_admin_index()
     wp_enqueue_style("fastcomments-admin", plugin_dir_url(__FILE__) . 'fastcomments-admin.css', array('fc-google-fonts'));
     if (get_option("fastcomments_setup")) {
         global $wp_version;
-        $subPage = isset($_GET['sub_page']) ? sanitize_key(wp_unslash($_GET['sub_page'])) : 'n/a';
+        // The sub pages change the connection or show its secrets. Moderators only get the dashboard.
+        $subPage = isset($_GET['sub_page']) && fc_can_manage() ? sanitize_key(wp_unslash($_GET['sub_page'])) : 'n/a';
+        $fastcomments = new FastCommentsWordPressIntegration();
+        if (($subPage === 'manual-sync' || $subPage === 'sso') && $fastcomments->isSyncPaused()) {
+            // Both pages only sync with FastComments, which this site is not doing right now.
+            $subPage = 'n/a';
+        }
         switch ($subPage) {
             case 'manual-sync':
                 require_once plugin_dir_path(__FILE__) . 'fastcomments-admin-manual-sync-view.php';
@@ -161,8 +177,17 @@ function fc_render_admin_index()
             default:
                 require_once plugin_dir_path(__FILE__) . 'fastcomments-admin-view.php';
         }
+    } else if (!fc_can_manage()) {
+        ?>
+        <div id="fastcomments-admin">
+            <div class="fc-setup">
+                <h1><?php esc_html_e('FastComments is not set up yet', 'fastcomments'); ?></h1>
+                <p><?php esc_html_e('An administrator of this site needs to finish setting up FastComments.', 'fastcomments'); ?></p>
+            </div>
+        </div>
+        <?php
     } else {
-        if (isset($_GET['isEU'])) {
+        if (isset($_GET['isEU']) && check_admin_referer('fastcomments_set_region')) {
             if ($_GET['isEU'] === 'true') {
                 update_option('fastcomments_site', 'https://eu.fastcomments.com');
                 update_option('fastcomments_cdn', 'https://cdn-eu.fastcomments.com');
@@ -171,6 +196,7 @@ function fc_render_admin_index()
                 update_option('fastcomments_cdn', 'https://cdn.fastcomments.com');
             }
         }
+        fc_ensure_setup_started();
         require_once plugin_dir_path(__FILE__) . 'fastcomments-admin-setup-view.php';
     }
 }
@@ -183,7 +209,7 @@ function fc_render_admin_support()
 
 function fc_admin_setup_notice()
 {
-    if (!current_user_can('moderate_comments')) {
+    if (!fc_can_manage()) {
         return;
     }
     if (get_option('fastcomments_setup')) {
@@ -210,3 +236,4 @@ add_action('admin_bar_menu', 'fc_construct_admin_bar', 1000);
 add_action('admin_notices', 'fc_admin_setup_notice');
 
 require_once plugin_dir_path(__FILE__) . 'fastcomments-admin-review-notice.php';
+require_once plugin_dir_path(__FILE__) . 'fastcomments-admin-site-notice.php';
